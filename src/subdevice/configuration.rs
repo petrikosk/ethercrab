@@ -289,6 +289,18 @@ where
         let start_offset = *global_offset;
         // let mut total_bit_len = 0;
 
+        // A length this SubDevice was told to use instead of the one its CoE mapping objects add
+        // up to. Only honoured when there is exactly one sync manager in this direction, because
+        // with more than one there is nothing to say which of them the single number belongs to.
+        let len_override = match direction {
+            PdoDirection::MasterRead => self.state.input_len_override,
+            PdoDirection::MasterWrite => self.state.output_len_override,
+        };
+        let direction_sm_count = sync_managers
+            .iter()
+            .filter(|sm| sm.usage_type() == desired_sm_type)
+            .count();
+
         for (sync_manager_index, sync_manager) in sync_managers.iter().enumerate() {
             let sync_manager_index = sync_manager_index as u8;
 
@@ -383,6 +395,36 @@ where
 
                 sm_bit_len += u16::from(pdo_bit_len);
             }
+
+            // Replace the computed length with the configured one, in bits, so that everything
+            // downstream — the SM length register write below, the FMMU length, and the PDI
+            // offset this SubDevice's segment is carved out of — follows from this one
+            // substitution.
+            let sm_bit_len = match len_override {
+                None => sm_bit_len,
+                Some(bytes) if direction_sm_count == 1 => {
+                    let overridden = bytes.saturating_mul(8);
+
+                    fmt::debug!(
+                        "SubDevice {:#06x} SM{}: PDI length overridden, {} bytes instead of the computed {}",
+                        self.configured_address,
+                        sync_manager_index,
+                        bytes,
+                        (sm_bit_len + 7) / 8
+                    );
+
+                    overridden
+                }
+                Some(_) => {
+                    fmt::warn!(
+                        "SubDevice {:#06x} has {} sync managers in this direction; PDI length override ignored",
+                        self.configured_address,
+                        direction_sm_count
+                    );
+
+                    sm_bit_len
+                }
+            };
 
             fmt::trace!(
                 "----= total SM bit length {} ({} bytes)",

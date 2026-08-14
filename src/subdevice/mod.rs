@@ -88,6 +88,16 @@ pub struct SubDevice {
 
     /// Oversampling config, a list of tuples of `(PDO, oversampling multipler)`.
     pub(crate) oversampling_config: &'static [(u16, u16)],
+
+    /// Expected process data length of the input (MainDevice-read) sync manager, in bytes, when
+    /// it should not be computed from the CoE PDO mapping objects.
+    ///
+    /// `None` (the default) means "compute it from the mapping objects", i.e. the normal
+    /// behaviour.
+    pub(crate) input_len_override: Option<u16>,
+
+    /// As [`SubDevice::input_len_override`], for the output (MainDevice-written) sync manager.
+    pub(crate) output_len_override: Option<u16>,
 }
 
 // Only required for tests, also doesn't make much sense - consumers of EtherCrab should be
@@ -132,6 +142,8 @@ impl Clone for SubDevice {
             dc_sync: self.dc_sync,
             mailbox_counter: AtomicU8::new(self.mailbox_counter.load(Ordering::Acquire)),
             oversampling_config: &[],
+            input_len_override: self.input_len_override,
+            output_len_override: self.output_len_override,
         }
     }
 }
@@ -231,6 +243,8 @@ impl SubDevice {
             // 0 is a reserved value, so we initialise the cycle at 1. The cycle repeats 1 - 7.
             mailbox_counter: AtomicU8::new(1),
             oversampling_config: &[],
+            input_len_override: None,
+            output_len_override: None,
         })
     }
 
@@ -252,6 +266,40 @@ impl SubDevice {
     /// configure SubDevices from ESI files, etc.
     pub fn set_oversampling(&mut self, oversampling_config: &'static [(u16, u16)]) {
         self.oversampling_config = oversampling_config
+    }
+
+    /// Override the process data length EtherCrab computes for this SubDevice's sync managers.
+    ///
+    /// EtherCrab sizes a process data sync manager by summing the bit lengths of the PDO mapping
+    /// entries it can read over CoE. Some modular SubDevices do not publish a mapping that adds
+    /// up to the length they actually demand: an I/O coupler may declare padding entries in its
+    /// ESI that are absent from the readable `0x1600`/`0x1a00` mapping objects, and then refuse
+    /// PRE-OP -> SAFE-OP with AL status code `0x001e` ("invalid input configuration") because the
+    /// sync manager length written by the MainDevice is short.
+    ///
+    /// When the correct length is known from outside the bus — an ESI file, a configuration tool
+    /// — pass it here and EtherCrab will use it verbatim instead of the computed sum. It sets
+    /// both the sync manager length register and the size of this SubDevice's segment of the
+    /// group PDI, so the process image keeps the layout the device expects.
+    ///
+    /// `None` restores the computed (default) behaviour for that direction. Lengths are in
+    /// **bytes**; `input_bytes` is the MainDevice-read direction, `output_bytes` the
+    /// MainDevice-written one.
+    ///
+    /// Must be called while the group is still in PRE-OP, i.e. before FMMUs are configured
+    /// (`into_safe_op`, `into_pre_op_pdi`, `configure_dc_sync`); afterwards it has no effect.
+    ///
+    /// An override is only honoured when the SubDevice has exactly one sync manager in that
+    /// direction — with more than one there is no way to tell which one the single number
+    /// belongs to, so the override is ignored and a warning is logged instead.
+    ///
+    /// ```rust,ignore
+    /// // Device's ESI says 21 input bytes, but its readable CoE mappings only sum to 18.
+    /// subdevice.set_pdi_len_override(Some(21), Some(1));
+    /// ```
+    pub fn set_pdi_len_override(&mut self, input_bytes: Option<u16>, output_bytes: Option<u16>) {
+        self.input_len_override = input_bytes;
+        self.output_len_override = output_bytes;
     }
 
     /// Get the SubDevice's human readable short name.
@@ -864,5 +912,39 @@ impl<'maindevice, S> SubDeviceRef<'maindevice, S> {
             .await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdi_len_override_defaults_to_none() {
+        let sd = SubDevice::default();
+
+        assert_eq!(sd.input_len_override, None);
+        assert_eq!(sd.output_len_override, None);
+    }
+
+    #[test]
+    fn set_pdi_len_override_stores_both_directions() {
+        let mut sd = SubDevice::default();
+
+        sd.set_pdi_len_override(Some(21), Some(1));
+
+        assert_eq!(sd.input_len_override, Some(21));
+        assert_eq!(sd.output_len_override, Some(1));
+    }
+
+    #[test]
+    fn set_pdi_len_override_none_clears_it() {
+        let mut sd = SubDevice::default();
+
+        sd.set_pdi_len_override(Some(21), Some(1));
+        sd.set_pdi_len_override(None, None);
+
+        assert_eq!(sd.input_len_override, None);
+        assert_eq!(sd.output_len_override, None);
     }
 }

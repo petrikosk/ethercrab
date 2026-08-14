@@ -6,6 +6,14 @@ A pure Rust EtherCAT MainDevice supporting std and no_std environments.
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- Added `SubDevice::set_pdi_len_override` to override the process data length EtherCrab computes
+  for a SubDevice's sync managers. Some modular SubDevices have CoE PDO mapping objects that omit
+  padding entries their ESI declares, causing EtherCrab to compute a sync manager length shorter
+  than the device demands and the SubDevice to refuse PRE-OP -> SAFE-OP with AL status code
+  `0x001e`. This gives the caller a way to hand in the length from outside the bus.
+
 ## [0.7.1] - 2026-03-23
 
 ### Fixed
